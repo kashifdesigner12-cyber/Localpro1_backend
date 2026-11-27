@@ -16,6 +16,7 @@ const createUser = async (req, res, next) => {
   try {
     const {
       username,
+      name,
       password,
       role = "user",
       jobTitle = "",
@@ -86,10 +87,14 @@ const createUser = async (req, res, next) => {
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
+    const resolvedName =
+      typeof name === "string" && name.trim()
+        ? name.trim()
+        : normalizedUsername;
 
     const user = await User.create({
       username: normalizedUsername,
-      name: normalizedUsername,
+      name: resolvedName,
       password: hashedPassword,
       role,
       status: "active",

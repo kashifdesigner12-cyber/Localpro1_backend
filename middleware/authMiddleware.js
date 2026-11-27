@@ -4,7 +4,7 @@ import User from "../models/User.js";
 
 const COOKIE_NAME = process.env.COOKIE_NAME || "localpro_token";
 
-const USER_CACHE_TTL_MS = 5000;
+const USER_CACHE_TTL_MS = 1500;
 const QUERY_TIMEOUT_MS = 3000;
 const MAX_CACHE_SIZE = 5000;
 
@@ -43,7 +43,7 @@ const getActiveUser = async (userId) => {
     .maxTimeMS(QUERY_TIMEOUT_MS)
     .exec()
     .then((user) => {
-      if (user && user.status === "active") {
+      if (user && String(user.status || "").toLowerCase() === "active") {
         if (userCache.size >= MAX_CACHE_SIZE) {
           const oldestKey = userCache.keys().next().value;
 
@@ -56,6 +56,8 @@ const getActiveUser = async (userId) => {
           user,
           expiresAt: Date.now() + USER_CACHE_TTL_MS,
         });
+      } else {
+        userCache.delete(key);
       }
 
       return user;
@@ -182,7 +184,9 @@ export const protect = async (req, res, next) => {
       });
     }
 
-    if (user.status !== "active") {
+    const normalizedStatus = String(user.status || "").toLowerCase();
+
+    if (normalizedStatus !== "active") {
       userCache.delete(normalizedUserId);
 
       return res.status(403).json({
