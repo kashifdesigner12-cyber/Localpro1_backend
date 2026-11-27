@@ -31,13 +31,24 @@ const getDistanceInMeters = (lat1, lon1, lat2, lon2) => {
 };
 
 const verifyAttendanceLocation = async (latitude, longitude) => {
-  const officeLatitude = Number(process.env.OFFICE_LATITUDE);
-  const officeLongitude = Number(process.env.OFFICE_LONGITUDE);
+  const bypassGps =
+    String(process.env.ALLOW_ATTENDANCE_WITHOUT_GPS || "").toLowerCase() ===
+    "true";
+
+  const rawLat = process.env.OFFICE_LATITUDE?.trim();
+  const rawLng = process.env.OFFICE_LONGITUDE?.trim();
+
+  if (bypassGps || (!rawLat && !rawLng)) {
+    return;
+  }
+
+  const officeLatitude = Number(rawLat);
+  const officeLongitude = Number(rawLng);
   const radius = Number(process.env.OFFICE_RADIUS_METERS || 100);
 
   if (
-    !process.env.OFFICE_LATITUDE?.trim() ||
-    !process.env.OFFICE_LONGITUDE?.trim() ||
+    !rawLat ||
+    !rawLng ||
     !Number.isFinite(officeLatitude) ||
     !Number.isFinite(officeLongitude) ||
     officeLatitude < -90 ||

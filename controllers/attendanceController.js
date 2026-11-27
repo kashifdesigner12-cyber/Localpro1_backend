@@ -7,27 +7,34 @@ import {
 
 const MAX_LIMIT = 100;
 
-const isValidCoordinate = (value, min, max) =>
-  value == null ||
-  (typeof value === "number" &&
-    Number.isFinite(value) &&
-    value >= min &&
-    value <= max);
+const parseCoordinate = (value, min, max) => {
+  if (value === undefined || value === null || value === "") {
+    return null;
+  }
+
+  const numeric = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numeric) || numeric < min || numeric > max) {
+    return Number.NaN;
+  }
+
+  return numeric;
+};
 
 const readCoordinates = (body = {}) => {
-  const { latitude, longitude } = body;
+  const lat = parseCoordinate(body.latitude, -90, 90);
+  const lng = parseCoordinate(body.longitude, -180, 180);
 
-  if (
-    !isValidCoordinate(latitude, -90, 90) ||
-    !isValidCoordinate(longitude, -180, 180) ||
-    ((latitude == null) !== (longitude == null))
-  ) {
+  if (Number.isNaN(lat) || Number.isNaN(lng)) {
+    return null;
+  }
+
+  if ((lat === null) !== (lng === null)) {
     return null;
   }
 
   return {
-    latitude: latitude ?? null,
-    longitude: longitude ?? null,
+    latitude: lat,
+    longitude: lng,
   };
 };
 
@@ -70,6 +77,24 @@ const parseLimit = (value, defaultValue = 50) => {
 const sendError = (res, status, message) =>
   res.status(status).json({ success: false, message });
 
+const emitAttendanceUpdate = (req, action, attendance) => {
+  try {
+    const io =
+      req?.app?.get?.("io") ||
+      globalThis.__localProNotificationIO ||
+      null;
+    if (!io || !attendance) return;
+
+    io.emit("attendance:updated", {
+      action,
+      userId: String(attendance.user?._id || attendance.user || req.user?._id || ""),
+      attendance,
+    });
+  } catch {
+    // Non-blocking socket emit
+  }
+};
+
 export const checkIn = async (req, res, next) => {
   try {
     const coordinates = readCoordinates(req.body);
@@ -87,6 +112,8 @@ export const checkIn = async (req, res, next) => {
       ...coordinates,
       createdBy: req.user._id,
     });
+
+    emitAttendanceUpdate(req, "check-in", attendance);
 
     return res.status(201).json({
       success: true,
@@ -125,6 +152,8 @@ export const checkOut = async (req, res, next) => {
       userId: req.user._id,
       ...coordinates,
     });
+
+    emitAttendanceUpdate(req, "check-out", attendance);
 
     return res.status(200).json({
       success: true,
@@ -198,7 +227,6 @@ export const getAttendance = async (req, res, next) => {
       if (endDate) filter.date.$lte = endDate;
     }
 
-    // Ultra-optimized attendance fetch with lean
     const attendance = await Attendance.find(filter)
       .select("-__v")
       .populate({ path: "user", select: "name email role" })
@@ -228,7 +256,6 @@ export const getTodayAttendance = async (req, res, next) => {
       filter.user = req.user._id;
     }
 
-    // Ultra-optimized today's attendance fetch with lean
     const attendance = await Attendance.find(filter)
       .select("-__v")
       .populate({ path: "user", select: "name email role" })

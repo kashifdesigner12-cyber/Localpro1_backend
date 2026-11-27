@@ -1,5 +1,23 @@
 import mongoose from "mongoose";
 
+const locationSchema = new mongoose.Schema(
+  {
+    latitude: {
+      type: Number,
+      default: null,
+      min: -90,
+      max: 90,
+    },
+    longitude: {
+      type: Number,
+      default: null,
+      min: -180,
+      max: 180,
+    },
+  },
+  { _id: false }
+);
+
 const attendanceSchema = new mongoose.Schema(
   {
     user: {
@@ -25,25 +43,13 @@ const attendanceSchema = new mongoose.Schema(
     },
 
     checkInLocation: {
-      latitude: {
-        type: Number,
-        default: null,
-      },
-      longitude: {
-        type: Number,
-        default: null,
-      },
+      type: locationSchema,
+      default: () => ({ latitude: null, longitude: null }),
     },
 
     checkOutLocation: {
-      latitude: {
-        type: Number,
-        default: null,
-      },
-      longitude: {
-        type: Number,
-        default: null,
-      },
+      type: locationSchema,
+      default: () => ({ latitude: null, longitude: null }),
     },
 
     status: {
@@ -89,6 +95,7 @@ attendanceSchema.index({ date: -1, checkIn: -1 });
 // Supports filtering attendance by date and status.
 attendanceSchema.index({ date: 1, status: 1 });
 
-const Attendance = mongoose.model("Attendance", attendanceSchema);
+const Attendance =
+  mongoose.models.Attendance || mongoose.model("Attendance", attendanceSchema);
 
 export default Attendance;
