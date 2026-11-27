@@ -30,15 +30,67 @@ const getDistanceInMeters = (lat1, lon1, lat2, lon2) => {
   );
 };
 
+const createServiceError = (message, status = 400) => {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+};
+
 const verifyAttendanceLocation = async (latitude, longitude) => {
   const bypassGps =
-    String(process.env.ALLOW_ATTENDANCE_WITHOUT_GPS || "").toLowerCase() ===
-    "true";
+    String(process.env.ALLOW_ATTENDANCE_WITHOUT_GPS || "")
+      .trim()
+      .toLowerCase() === "true";
+
+  if (bypassGps) {
+    return;
+  }
+
+  const strictGpsRequired =
+    String(process.env.STRICT_GPS_REQUIRED || "")
+      .trim()
+      .toLowerCase() === "true";
+
+  const hasLatitude = latitude !== null && latitude !== undefined;
+  const hasLongitude = longitude !== null && longitude !== undefined;
+
+  if (!hasLatitude && !hasLongitude) {
+    if (strictGpsRequired) {
+      throw createServiceError(
+        "Location permission is required. Allow location access and try again.",
+        400
+      );
+    }
+    return;
+  }
+
+  if (hasLatitude !== hasLongitude) {
+    throw createServiceError(
+      "Valid latitude and longitude must be provided together.",
+      400
+    );
+  }
+
+  if (
+    typeof latitude !== "number" ||
+    typeof longitude !== "number" ||
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    throw createServiceError(
+      "Valid latitude and longitude must be provided together.",
+      400
+    );
+  }
 
   const rawLat = process.env.OFFICE_LATITUDE?.trim();
   const rawLng = process.env.OFFICE_LONGITUDE?.trim();
 
-  if (bypassGps || (!rawLat && !rawLng)) {
+  if (!rawLat && !rawLng) {
     return;
   }
 
@@ -56,29 +108,16 @@ const verifyAttendanceLocation = async (latitude, longitude) => {
     officeLongitude < -180 ||
     officeLongitude > 180
   ) {
-    throw new Error(
-      "Office GPS location is not configured correctly in .env."
+    throw createServiceError(
+      "Office GPS location is not configured correctly in .env.",
+      500
     );
   }
 
   if (!Number.isFinite(radius) || radius < 10 || radius > 10000) {
-    throw new Error(
-      "OFFICE_RADIUS_METERS must be between 10 and 10000."
-    );
-  }
-
-  if (
-    typeof latitude !== "number" ||
-    typeof longitude !== "number" ||
-    !Number.isFinite(latitude) ||
-    !Number.isFinite(longitude) ||
-    latitude < -90 ||
-    latitude > 90 ||
-    longitude < -180 ||
-    longitude > 180
-  ) {
-    throw new Error(
-      "Location permission is required. Allow location access and try again."
+    throw createServiceError(
+      "OFFICE_RADIUS_METERS must be between 10 and 10000.",
+      500
     );
   }
 
@@ -90,8 +129,9 @@ const verifyAttendanceLocation = async (latitude, longitude) => {
   );
 
   if (distance > radius) {
-    throw new Error(
-      `Attendance is allowed only within ${radius} meters of the office. You are approximately ${Math.round(distance)} meters away.`
+    throw createServiceError(
+      `Attendance is allowed only within ${radius} meters of the office. You are approximately ${Math.round(distance)} meters away.`,
+      403
     );
   }
 };
@@ -131,7 +171,7 @@ const getAttendanceStatus = async (checkInTime) => {
     !Number.isFinite(gracePeriod) ||
     gracePeriod < 0
   ) {
-    throw new Error("Workspace attendance settings are invalid.");
+    throw createServiceError("Workspace attendance settings are invalid.", 500);
   }
 
   const allowedStartMinutes = hours * 60 + minutes + gracePeriod;
@@ -147,7 +187,7 @@ export const checkInUser = async ({
   createdBy = userId,
 }) => {
   if (!mongoose.isValidObjectId(userId)) {
-    throw new Error("Invalid user ID.");
+    throw createServiceError("Invalid user ID.", 400);
   }
 
   await verifyAttendanceLocation(latitude, longitude);
@@ -186,10 +226,10 @@ export const checkInUser = async ({
         .lean();
 
       if (existing?.checkIn) {
-        throw new Error("You have already checked in today.");
+        throw createServiceError("You have already checked in today.", 409);
       }
 
-      throw new Error("Attendance already exists for today.");
+      throw createServiceError("Attendance already exists for today.", 409);
     }
 
     throw error;
@@ -202,7 +242,7 @@ export const checkOutUser = async ({
   longitude = null,
 }) => {
   if (!mongoose.isValidObjectId(userId)) {
-    throw new Error("Invalid user ID.");
+    throw createServiceError("Invalid user ID.", 400);
   }
 
   await verifyAttendanceLocation(latitude, longitude);
@@ -246,14 +286,14 @@ export const checkOutUser = async ({
     .lean();
 
   if (!existing?.checkIn) {
-    throw new Error("You must check in before checking out.");
+    throw createServiceError("You must check in before checking out.", 400);
   }
 
   if (existing.checkOut) {
-    throw new Error("You have already checked out today.");
+    throw createServiceError("You have already checked out today.", 409);
   }
 
-  throw new Error("Unable to complete checkout. Please try again.");
+  throw createServiceError("Unable to complete checkout. Please try again.", 400);
 };
 
 export const getUserAttendance = async ({
@@ -263,7 +303,7 @@ export const getUserAttendance = async ({
   limit = 100,
 }) => {
   if (!mongoose.isValidObjectId(userId)) {
-    throw new Error("Invalid user ID.");
+    throw createServiceError("Invalid user ID.", 400);
   }
 
   const filter = { user: userId };

@@ -74,6 +74,12 @@ conversationSchema.index({
   _id: -1,
 });
 
+// Fast participant membership check for socket room authorization & access checks.
+conversationSchema.index({
+  _id: 1,
+  participants: 1,
+});
+
 const Conversation =
   mongoose.models.Conversation ||
   mongoose.model("Conversation", conversationSchema);

@@ -12,6 +12,10 @@ const parseCoordinate = (value, min, max) => {
     return null;
   }
 
+  if (typeof value === "boolean" || Array.isArray(value) || typeof value === "object") {
+    return Number.NaN;
+  }
+
   const numeric = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(numeric) || numeric < min || numeric > max) {
     return Number.NaN;
@@ -20,9 +24,10 @@ const parseCoordinate = (value, min, max) => {
   return numeric;
 };
 
-const readCoordinates = (body = {}) => {
-  const lat = parseCoordinate(body.latitude, -90, 90);
-  const lng = parseCoordinate(body.longitude, -180, 180);
+const readCoordinates = (body) => {
+  const safeBody = body && typeof body === "object" ? body : {};
+  const lat = parseCoordinate(safeBody.latitude, -90, 90);
+  const lng = parseCoordinate(safeBody.longitude, -180, 180);
 
   if (Number.isNaN(lat) || Number.isNaN(lng)) {
     return null;
@@ -132,6 +137,10 @@ export const checkIn = async (req, res, next) => {
       );
     }
 
+    if (Number.isInteger(error.status) && error.status >= 400 && error.status <= 599) {
+      return sendError(res, error.status, error.message);
+    }
+
     return next(error);
   }
 };
@@ -163,10 +172,15 @@ export const checkOut = async (req, res, next) => {
   } catch (error) {
     const message = error.message || "";
 
-    if (
-      message.toLowerCase().includes("already checked out") ||
-      message.toLowerCase().includes("must check in")
-    ) {
+    if (Number.isInteger(error.status) && error.status >= 400 && error.status <= 599) {
+      return sendError(res, error.status, message);
+    }
+
+    if (message.toLowerCase().includes("already checked out")) {
+      return sendError(res, 409, message);
+    }
+
+    if (message.toLowerCase().includes("must check in")) {
       return sendError(res, 400, message);
     }
 

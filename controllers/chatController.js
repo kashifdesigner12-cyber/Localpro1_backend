@@ -51,8 +51,21 @@ const uniqueIds = (ids = []) => [
 const emitToUsers = (req, userIds, event, payload) => {
   const io = getIO(req);
   if (!io) return;
-  for (const userId of uniqueIds(userIds)) {
-    io.to(getUserRoom(userId)).emit(event, payload);
+  const rooms = uniqueIds(userIds).map(getUserRoom);
+  if (rooms.length > 0) {
+    io.to(rooms).emit(event, payload);
+  }
+};
+
+const emitToConversationRooms = (req, conversation, event, payload) => {
+  const io = getIO(req);
+  if (!io || !conversation) return;
+  const rooms = [
+    ...uniqueIds(conversation.participants).map(getUserRoom),
+    getConversationRoom(conversation._id),
+  ];
+  if (rooms.length > 0) {
+    io.to(rooms).emit(event, payload);
   }
 };
 
@@ -61,9 +74,7 @@ const emitMessageToConversation = (req, conversation, message) => {
   if (!io || !conversation || !message) return;
 
   const conversationId = String(conversation._id);
-  const participants = (conversation.participants || []).map((p) =>
-    String(p._id || p)
-  );
+  const participantRooms = uniqueIds(conversation.participants).map(getUserRoom);
 
   const updatePayload = {
     conversationId,
@@ -71,12 +82,18 @@ const emitMessageToConversation = (req, conversation, message) => {
     lastMessageAt: message.createdAt,
   };
 
-  for (const participantId of participants) {
-    io.to(getUserRoom(participantId)).emit("message:new", message);
-    io.to(getUserRoom(participantId)).emit("conversation:updated", updatePayload);
-  }
+  // Socket.IO v4 deduplicates sockets across rooms in a single multi-room emit
+  io.to([...participantRooms, getConversationRoom(conversationId)]).emit(
+    "message:new",
+    {
+      ...message,
+      conversationId,
+    }
+  );
 
-  io.to(getConversationRoom(conversationId)).emit("message:new", message);
+  if (participantRooms.length > 0) {
+    io.to(participantRooms).emit("conversation:updated", updatePayload);
+  }
 };
 
 const emitConversationToUsers = (req, conversation, event = "conversation:new") => {
@@ -94,13 +111,8 @@ const emitReadReceipt = (req, conversation, readerId) => {
     userId: String(readerId),
   };
 
-  for (const participantId of uniqueIds(conversation.participants)) {
-    io.to(getUserRoom(participantId)).emit("chat:read", payload);
-    io.to(getUserRoom(participantId)).emit("message:read", payload);
-  }
-
-  io.to(getConversationRoom(conversation._id)).emit("chat:read", payload);
-  io.to(getConversationRoom(conversation._id)).emit("message:read", payload);
+  emitToConversationRooms(req, conversation, "chat:read", payload);
+  emitToConversationRooms(req, conversation, "message:read", payload);
 };
 
 const getUnreadCountsMap = async (conversationIds, userObjId) => {
@@ -160,7 +172,7 @@ const findAccessibleConversation = async (conversationId, userId) => {
 const populateMessage = (query) =>
   query
     .populate("sender", "_id name username role")
-    .populate("replyTo", "_id text sender")
+    .populate("replyTo", "_id text sender isDeletedForEveryone attachments")
     .lean();
 
 const populateConversation = (query) =>
@@ -169,7 +181,7 @@ const populateConversation = (query) =>
     .populate("groupAdmin", "_id name username role")
     .populate({
       path: "lastMessage",
-      select: "_id text sender createdAt isDeletedForEveryone",
+      select: "_id text sender createdAt isDeletedForEveryone attachments",
     })
     .lean();
 
@@ -225,7 +237,7 @@ export const getChatBootstrap = async (req, res) => {
       .populate("participants", "_id name username email role department")
       .populate({
         path: "lastMessage",
-        select: "_id text sender createdAt isDeletedForEveryone",
+        select: "_id text sender createdAt isDeletedForEveryone attachments",
       })
       .sort({ lastMessageAt: -1 })
       .lean();
@@ -301,26 +313,64 @@ export const getMessages = async (req, res) => {
       deletedFor: { $ne: userObjId },
     };
 
+    const messageSelect =
+      "conversation sender clientMsgId text priority attachments replyTo reactions readBy isEdited editedAt isPinned pinnedBy createdAt updatedAt isDeletedForEveryone";
+
+    if (req.query?.after) {
+      const afterDate = new Date(req.query.after);
+      if (!Number.isNaN(afterDate.getTime())) {
+        filter.createdAt = { $gt: afterDate };
+      }
+
+      const deltaMessages = await Message.find(filter)
+        .select(messageSelect)
+        .populate("sender", "_id name username role")
+        .populate("replyTo", "_id text sender isDeletedForEveryone attachments")
+        .sort({ createdAt: 1, _id: 1 })
+        .limit(limit)
+        .lean();
+
+      return res.status(200).json({
+        success: true,
+        messages: deltaMessages || [],
+        hasMore: false,
+      });
+    }
+
     if (req.query?.before) {
       const beforeDate = new Date(req.query.before);
+      const beforeObjId = toObjectId(req.query?.beforeId);
       if (!Number.isNaN(beforeDate.getTime())) {
-        filter.createdAt = { $lt: beforeDate };
+        if (beforeObjId) {
+          filter.$or = [
+            { createdAt: { $lt: beforeDate } },
+            { createdAt: beforeDate, _id: { $lt: beforeObjId } },
+          ];
+        } else {
+          filter.createdAt = { $lt: beforeDate };
+        }
       }
     }
 
-    const messages = await Message.find(filter)
-      .select(
-        "conversation sender clientMsgId text priority attachments replyTo reactions readBy isEdited editedAt isPinned pinnedBy createdAt updatedAt isDeletedForEveryone"
-      )
+    const rawMessages = await Message.find(filter)
+      .select(messageSelect)
       .populate("sender", "_id name username role")
-      .populate("replyTo", "_id text sender")
-      .sort({ createdAt: 1 })
-      .limit(limit)
+      .populate("replyTo", "_id text sender isDeletedForEveryone attachments")
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(limit + 1)
       .lean();
+
+    const hasMore = rawMessages.length > limit;
+    const sliced = hasMore ? rawMessages.slice(0, limit) : rawMessages;
+    const messages = sliced.reverse();
+    const oldest = messages[0] || null;
 
     return res.status(200).json({
       success: true,
-      messages: messages || [],
+      messages,
+      hasMore,
+      nextCursor: oldest?.createdAt || null,
+      nextBeforeId: oldest?._id || null,
     });
   } catch (error) {
     console.error("[GET CHAT MESSAGES ERROR]", error);
@@ -454,7 +504,7 @@ export const sendMessage = async (req, res) => {
           "conversation sender clientMsgId text priority attachments replyTo reactions readBy isEdited editedAt isPinned pinnedBy createdAt updatedAt isDeletedForEveryone"
         )
         .populate("sender", "_id name username role")
-        .populate("replyTo", "_id text sender")
+        .populate("replyTo", "_id text sender isDeletedForEveryone attachments")
         .lean();
 
       if (existingMsg) {
@@ -479,21 +529,22 @@ export const sendMessage = async (req, res) => {
     });
 
     const now = new Date();
-    await Conversation.findByIdAndUpdate(convObjId, {
-      $set: {
-        lastMessage: message._id,
-        lastMessageAt: now,
-        deletedBy: [],
-      },
-    });
-
-    const populatedMessage = await Message.findById(message._id)
-      .select(
-        "conversation sender clientMsgId text priority attachments replyTo reactions readBy isEdited editedAt isPinned pinnedBy createdAt updatedAt isDeletedForEveryone"
-      )
-      .populate("sender", "_id name username role")
-      .populate("replyTo", "_id text sender")
-      .lean();
+    const [, populatedMessage] = await Promise.all([
+      Conversation.findByIdAndUpdate(convObjId, {
+        $set: {
+          lastMessage: message._id,
+          lastMessageAt: now,
+          deletedBy: [],
+        },
+      }),
+      Message.findById(message._id)
+        .select(
+          "conversation sender clientMsgId text priority attachments replyTo reactions readBy isEdited editedAt isPinned pinnedBy createdAt updatedAt isDeletedForEveryone"
+        )
+        .populate("sender", "_id name username role")
+        .populate("replyTo", "_id text sender isDeletedForEveryone attachments")
+        .lean(),
+    ]);
 
     emitMessageToConversation(req, conversation, populatedMessage);
 
@@ -527,7 +578,7 @@ export const getConversations = async (req, res) => {
       .populate("participants", "_id name username email role department")
       .populate({
         path: "lastMessage",
-        select: "_id text sender createdAt isDeletedForEveryone",
+        select: "_id text sender createdAt isDeletedForEveryone attachments",
       })
       .sort({ lastMessageAt: -1 })
       .lean();
@@ -847,7 +898,7 @@ export const editMessage = async (req, res) => {
 
     const populatedMessage = await populateMessage(Message.findById(message._id));
 
-    emitToUsers(req, conversation.participants, "message:edited", {
+    emitToConversationRooms(req, conversation, "message:edited", {
       conversationId: String(message.conversation),
       message: populatedMessage,
       messageId: String(message._id),
@@ -906,7 +957,7 @@ export const toggleReaction = async (req, res) => {
 
     await message.save();
 
-    emitToUsers(req, conversation.participants, "message:reaction", {
+    emitToConversationRooms(req, conversation, "message:reaction", {
       messageId: String(message._id),
       conversationId: String(message.conversation),
       reactions: message.reactions,
@@ -943,7 +994,7 @@ export const togglePinMessage = async (req, res) => {
 
     await message.save();
 
-    emitToUsers(req, conversation.participants, "message:pinned", {
+    emitToConversationRooms(req, conversation, "message:pinned", {
       messageId: String(message._id),
       conversationId: String(message.conversation),
       isPinned: message.isPinned,
@@ -1046,9 +1097,9 @@ export const deleteMessage = async (req, res) => {
       message.attachments = [];
       await message.save();
 
-      const conversation = await Conversation.findById(message.conversation);
+      const conversation = await Conversation.findById(message.conversation).select("participants").lean();
       if (conversation) {
-        emitToUsers(req, conversation.participants, "message:deleted", {
+        emitToConversationRooms(req, conversation, "message:deleted", {
           messageId: String(message._id),
           conversationId: String(message.conversation),
           isDeletedForEveryone: true,
@@ -1136,7 +1187,7 @@ export const markConversationAsRead = async (req, res) => {
       return sendError(res, 403, "You do not have access to this conversation.");
     }
 
-    await Message.updateMany(
+    const updateResult = await Message.updateMany(
       {
         conversation: convObjId,
         sender: { $ne: userObjId },
@@ -1147,10 +1198,13 @@ export const markConversationAsRead = async (req, res) => {
       { $addToSet: { readBy: userObjId } }
     );
 
-    emitReadReceipt(req, conversation, currentUserId);
+    if ((updateResult?.modifiedCount || 0) > 0) {
+      emitReadReceipt(req, conversation, currentUserId);
+    }
 
     return res.status(200).json({
       success: true,
+      modifiedCount: updateResult?.modifiedCount || 0,
       message: "Read acknowledgement updated.",
     });
   } catch (error) {

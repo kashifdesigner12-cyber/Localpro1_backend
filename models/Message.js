@@ -160,6 +160,14 @@ messageSchema.index({
   createdAt: -1,
 });
 
+// Fast unread count aggregation & mark-as-read updates (single array field: readBy).
+messageSchema.index({
+  conversation: 1,
+  isDeletedForEveryone: 1,
+  sender: 1,
+  readBy: 1,
+});
+
 const Message =
   mongoose.models.Message ||
   mongoose.model("Message", messageSchema);

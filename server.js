@@ -11,6 +11,7 @@ import { Server } from "socket.io";
 
 import connectDB from "./config/db.js";
 import User from "./models/User.js";
+import Conversation from "./models/Conversation.js";
 
 import authRoutes from "./routes/authRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
@@ -354,38 +355,6 @@ io.on("connection", (socket) => {
     socket.join(`user:${userId}`);
   }
 
-  socket.emit("presence:initial", Array.from(activeUsers.keys()));
-
-  socket.on("join", (id) => {
-    if (id && String(id) === userId) {
-      socket.join(`user:${userId}`);
-      console.log(`[SOCKET ROOM JOIN] Socket ${socket.id} joined user:${userId}`);
-    }
-  });
-
-  socket.on("join_conversation", (conversationId) => {
-    if (conversationId) {
-      socket.join(`conv:${String(conversationId)}`);
-    }
-  });
-
-  socket.on("leave_conversation", (conversationId) => {
-    if (conversationId) {
-      socket.leave(`conv:${String(conversationId)}`);
-    }
-  });
-
-  socket.on("chat:typing", (payload) => {
-    const convId = String(payload?.conversationId || "");
-    if (!convId) return;
-    const typingUserId = String(socket.userId || userId || "");
-    socket.to(`conv:${convId}`).emit("chat:typing", {
-      conversationId: convId,
-      userId: typingUserId,
-      isTyping: Boolean(payload?.isTyping),
-    });
-  });
-
   let userSockets = activeUsers.get(userId);
 
   if (!userSockets) {
@@ -395,7 +364,88 @@ io.on("connection", (socket) => {
 
   const wasOffline = userSockets.size === 0;
 
-  userSockets.add(socket.id);
+  if (userId) {
+    userSockets.add(socket.id);
+  }
+
+  socket.emit("presence:initial", Array.from(activeUsers.keys()));
+
+  socket.on("presence:request", () => {
+    socket.emit("presence:initial", Array.from(activeUsers.keys()));
+  });
+
+  socket.on("join", (id) => {
+    if (id && String(id) === userId) {
+      socket.join(`user:${userId}`);
+    }
+  });
+
+  socket.on("join_conversation", async (conversationId, ack) => {
+    const convId = String(conversationId || "").trim();
+    if (!/^[a-f\d]{24}$/i.test(convId) || !userId) {
+      if (typeof ack === "function") ack({ success: false });
+      return;
+    }
+
+    try {
+      const allowed = await Conversation.exists({
+        _id: convId,
+        participants: userId,
+      });
+
+      if (!allowed) {
+        if (typeof ack === "function") ack({ success: false });
+        return;
+      }
+
+      socket.join(`conv:${convId}`);
+      if (typeof ack === "function") ack({ success: true, conversationId: convId });
+    } catch {
+      if (typeof ack === "function") ack({ success: false });
+    }
+  });
+
+  socket.on("leave_conversation", (conversationId) => {
+    const convId = String(conversationId || "").trim();
+    if (convId) {
+      socket.leave(`conv:${convId}`);
+    }
+  });
+
+  socket.on("chat:typing", async (payload) => {
+    const convId = String(payload?.conversationId || "").trim();
+    const typingUserId = String(socket.userId || userId || "");
+    if (!/^[a-f\d]{24}$/i.test(convId) || !typingUserId) return;
+
+    const typingPayload = {
+      conversationId: convId,
+      userId: typingUserId,
+      isTyping: Boolean(payload?.isTyping),
+    };
+
+    try {
+      const conv = await Conversation.findOne({
+        _id: convId,
+        participants: typingUserId,
+      })
+        .select("participants")
+        .lean();
+
+      if (!conv) return;
+
+      const rooms = [
+        `conv:${convId}`,
+        ...(conv.participants || [])
+          .map((p) => String(p))
+          .filter((pid) => pid && pid !== typingUserId)
+          .map((pid) => `user:${pid}`),
+      ];
+
+      socket.to(rooms).emit("chat:typing", typingPayload);
+    } catch {
+      socket.to(`conv:${convId}`).emit("chat:typing", typingPayload);
+    }
+  });
 
   console.log(
     `[SOCKET CONNECTED] User: ${userId} | Socket: ${socket.id}`
@@ -443,7 +493,6 @@ io.on("connection", (socket) => {
 
       if (sockets.size === 0) {
         activeUsers.delete(userId);
-
         const presence = {
           userId,
           isOnline: false,
